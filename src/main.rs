@@ -10,10 +10,13 @@ use std::env;
 use std::path::PathBuf;
 use std::process::{exit, Command};
 
-const CANDIDATES: &[&str] = &["gimp","inkscape","krita"];
+const CANDIDATES: &[&str] = &["gimp", "inkscape", "krita"];
 
 #[derive(Parser)]
-#[command(name = "sigmaos-craft-design", about = "Craft graphic design for SigmaOS")]
+#[command(
+    name = "sigmaos-craft-design",
+    about = "Craft graphic design for SigmaOS"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Commands,
@@ -60,7 +63,10 @@ fn main() {
         Commands::Status => match pick(None) {
             Some(p) => println!("sigmaos-craft-design: ready — using {}", p.display()),
             None => {
-                eprintln!("sigmaos-craft-design: no backing application found; install one of: {}", CANDIDATES.join(", "));
+                eprintln!(
+                    "sigmaos-craft-design: no backing application found; install one of: {}",
+                    CANDIDATES.join(", ")
+                );
                 exit(1);
             }
         },
@@ -70,7 +76,10 @@ fn main() {
                 Some(p) => match Command::new(&p).args(&args).status() {
                     Ok(s) => exit(s.code().unwrap_or(1)),
                     Err(e) => {
-                        eprintln!("sigmaos-craft-design: failed to launch {}: {e}", p.display());
+                        eprintln!(
+                            "sigmaos-craft-design: failed to launch {}: {e}",
+                            p.display()
+                        );
                         exit(1);
                     }
                 },
