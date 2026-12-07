@@ -1,98 +1,157 @@
 #![forbid(unsafe_code)]
-//! Craft UI/UX design studio for SigmaOS
+//! Craft UI/UX design canvas and token engine for SigmaOS.
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Debug, Error)]
-pub enum ComponentError {
-    #[error("entry not found: {0}")]
-    NotFound(String),
-    #[error("invalid configuration: {0}")]
-    InvalidConfig(String),
-    #[error("duplicate entry: {0}")]
-    AlreadyExists(String),
+/// Errors raised by design canvas operations.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum DesignError {
+    #[error("layer not found: {0}")]
+    LayerNotFound(String),
+    #[error("duplicate layer id: {0}")]
+    DuplicateLayer(String),
+    #[error("invalid dimensions: {width}x{height}")]
+    InvalidDimensions { width: u32, height: u32 },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub enum EntryStatus {
-    Ready,
-    Running,
-    Stopped,
+/// Supported vector layer primitives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LayerKind {
+    Rect {
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        fill: String,
+    },
+    Circle {
+        cx: i32,
+        cy: i32,
+        r: u32,
+        fill: String,
+    },
+    Text {
+        x: i32,
+        y: i32,
+        content: String,
+        fill: String,
+    },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComponentEntry {
+/// A named layer on a Craft artboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignLayer {
     pub id: String,
-    pub label: String,
-    pub status: EntryStatus,
-    pub tags: Vec<String>,
+    pub visible: bool,
+    pub kind: LayerKind,
 }
 
-impl ComponentEntry {
-    pub fn new(id: &str, label: &str) -> Result<Self, ComponentError> {
-        if id.trim().is_empty() {
-            return Err(ComponentError::InvalidConfig("id cannot be empty".into()));
+/// A named design-system color token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColorToken {
+    pub name: String,
+    pub hex: String,
+}
+
+/// Artboard document with layers, tokens, and SVG/CSS export.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesignCanvas {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub layers: Vec<DesignLayer>,
+    pub tokens: Vec<ColorToken>,
+}
+
+impl DesignCanvas {
+    /// Creates a new artboard, failing fast on zero dimensions.
+    pub fn new(name: impl Into<String>, width: u32, height: u32) -> Result<Self, DesignError> {
+        if width == 0 || height == 0 {
+            return Err(DesignError::InvalidDimensions { width, height });
         }
         Ok(Self {
-            id: id.into(),
-            label: label.into(),
-            status: EntryStatus::Ready,
-            tags: Vec::new(),
+            name: name.into(),
+            width,
+            height,
+            layers: Vec::new(),
+            tokens: Vec::new(),
         })
     }
 
-    pub fn start(&mut self) {
-        self.status = EntryStatus::Running;
-    }
-
-    pub fn stop(&mut self) {
-        self.status = EntryStatus::Stopped;
-    }
-
-    pub fn add_tag(&mut self, tag: &str) {
-        if !tag.is_empty() {
-            self.tags.push(tag.into());
+    /// Adds a layer, rejecting duplicate IDs.
+    pub fn add_layer(&mut self, layer: DesignLayer) -> Result<(), DesignError> {
+        if self.layers.iter().any(|l| l.id == layer.id) {
+            return Err(DesignError::DuplicateLayer(layer.id));
         }
-    }
-}
-
-pub struct ComponentRegistry {
-    entries: Vec<ComponentEntry>,
-}
-
-impl ComponentRegistry {
-    pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
-    pub fn register(&mut self, entry: ComponentEntry) -> Result<(), ComponentError> {
-        if self.entries.iter().any(|e| e.id == entry.id) {
-            return Err(ComponentError::AlreadyExists(entry.id));
-        }
-        self.entries.push(entry);
+        self.layers.push(layer);
         Ok(())
     }
 
-    pub fn get(&self, id: &str) -> Result<&ComponentEntry, ComponentError> {
-        self.entries
-            .iter()
-            .find(|e| e.id == id)
-            .ok_or_else(|| ComponentError::NotFound(id.into()))
+    /// Toggles visibility of a layer by ID.
+    pub fn set_visible(&mut self, id: &str, visible: bool) -> Result<(), DesignError> {
+        let layer = self
+            .layers
+            .iter_mut()
+            .find(|l| l.id == id)
+            .ok_or_else(|| DesignError::LayerNotFound(id.to_string()))?;
+        layer.visible = visible;
+        Ok(())
     }
 
-    pub fn running_count(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.status == EntryStatus::Running)
-            .count()
+    /// Registers a design token.
+    pub fn add_token(&mut self, name: impl Into<String>, hex: impl Into<String>) {
+        self.tokens.push(ColorToken {
+            name: name.into(),
+            hex: hex.into(),
+        });
     }
-}
 
-impl Default for ComponentRegistry {
-    fn default() -> Self {
-        Self::new()
+    /// Exports CSS custom properties for all registered color tokens.
+    pub fn to_css_tokens(&self) -> String {
+        let mut out = String::from(":root {\n");
+        for t in &self.tokens {
+            out.push_str(&format!("  --{}: {};\n", t.name, t.hex));
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    /// Exports visible layers as an SVG document.
+    pub fn to_svg(&self) -> String {
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\">\n",
+            self.width, self.height
+        );
+        for layer in self.layers.iter().filter(|l| l.visible) {
+            match &layer.kind {
+                LayerKind::Rect { x, y, w, h, fill } => {
+                    svg.push_str(&format!(
+                        "<rect id=\"{}\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"{fill}\"/>\n",
+                        layer.id
+                    ));
+                }
+                LayerKind::Circle { cx, cy, r, fill } => {
+                    svg.push_str(&format!(
+                        "<circle id=\"{}\" cx=\"{cx}\" cy=\"{cy}\" r=\"{r}\" fill=\"{fill}\"/>\n",
+                        layer.id
+                    ));
+                }
+                LayerKind::Text {
+                    x,
+                    y,
+                    content,
+                    fill,
+                } => {
+                    svg.push_str(&format!(
+                        "<text id=\"{}\" x=\"{x}\" y=\"{y}\" fill=\"{fill}\">{content}</text>\n",
+                        layer.id
+                    ));
+                }
+            }
+        }
+        svg.push_str("</svg>\n");
+        svg
     }
 }
 
@@ -101,133 +160,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_register_and_get_aaa() {
+    fn test_canvas_layers_tokens_and_svg_export_aaa() {
         // Arrange
-        let mut reg = ComponentRegistry::new();
-        let entry = ComponentEntry::new("item-1", "Primary Item").unwrap();
-
-        // Act
-        reg.register(entry).unwrap();
-
-        // Assert
-        assert_eq!(reg.get("item-1").unwrap().label, "Primary Item");
-    }
-
-    #[test]
-    fn test_status_lifecycle_aaa() {
-        // Arrange
-        let mut reg = ComponentRegistry::new();
-        let mut entry = ComponentEntry::new("svc-1", "Service").unwrap();
-        entry.start();
-        reg.register(entry).unwrap();
-
-        // Act
-        let running = reg.running_count();
-
-        // Assert
-        assert_eq!(running, 1);
-    }
-
-    #[test]
-    fn test_duplicate_entry_aaa() {
-        // Arrange
-        let mut reg = ComponentRegistry::new();
-        reg.register(ComponentEntry::new("dup", "First").unwrap())
+        let mut canvas = DesignCanvas::new("Hero", 800, 600).unwrap();
+        canvas.add_token("brand-primary", "#2563eb");
+        canvas
+            .add_layer(DesignLayer {
+                id: "bg".into(),
+                visible: true,
+                kind: LayerKind::Rect {
+                    x: 0,
+                    y: 0,
+                    w: 800,
+                    h: 600,
+                    fill: "#2563eb".into(),
+                },
+            })
+            .unwrap();
+        canvas
+            .add_layer(DesignLayer {
+                id: "hidden".into(),
+                visible: false,
+                kind: LayerKind::Circle {
+                    cx: 100,
+                    cy: 100,
+                    r: 40,
+                    fill: "#ffffff".into(),
+                },
+            })
             .unwrap();
 
         // Act
-        let res = reg.register(ComponentEntry::new("dup", "Second").unwrap());
+        let svg = canvas.to_svg();
+        let css = canvas.to_css_tokens();
 
         // Assert
-        assert!(matches!(res, Err(ComponentError::AlreadyExists(_))));
+        assert!(svg.contains("id=\"bg\""));
+        assert!(!svg.contains("id=\"hidden\""));
+        assert!(css.contains("--brand-primary: #2563eb;"));
     }
 
     #[test]
-    fn test_invalid_empty_id_aaa() {
-        // Arrange / Act
-        let res = ComponentEntry::new("", "Invalid");
+    fn test_zero_dimensions_and_missing_layer_fail_fast_aaa() {
+        // Arrange & Act
+        let bad = DesignCanvas::new("Bad", 0, 100);
+        let mut ok = DesignCanvas::new("Ok", 100, 100).unwrap();
+        let missing = ok.set_visible("nope", false);
 
         // Assert
-        assert!(matches!(res, Err(ComponentError::InvalidConfig(_))));
-    }
-
-    #[test]
-    fn test_stop_entry() {
-        // Arrange
-        let mut entry = ComponentEntry::new("entry", "Test").unwrap();
-        entry.start();
-        // Act
-        entry.stop();
-        // Assert
-        assert_eq!(entry.status, EntryStatus::Stopped);
-    }
-
-    #[test]
-    fn test_add_tag() {
-        // Arrange
-        let mut entry = ComponentEntry::new("entry", "Test").unwrap();
-        // Act
-        entry.add_tag("tag1");
-        // Assert
-        assert_eq!(entry.tags.len(), 1);
-    }
-
-    #[test]
-    fn test_add_empty_tag_ignored() {
-        // Arrange
-        let mut entry = ComponentEntry::new("entry", "Test").unwrap();
-        // Act
-        entry.add_tag("");
-        // Assert
-        assert!(entry.tags.is_empty());
-    }
-
-    #[test]
-    fn test_entry_status_lifecycle() {
-        // Arrange
-        let mut entry = ComponentEntry::new("entry", "Test").unwrap();
-        // Assert initial
-        assert_eq!(entry.status, EntryStatus::Ready);
-        // Act start
-        entry.start();
-        // Assert
-        assert_eq!(entry.status, EntryStatus::Running);
-        // Act stop
-        entry.stop();
-        // Assert
-        assert_eq!(entry.status, EntryStatus::Stopped);
-    }
-
-    #[test]
-    fn test_running_count_empty() {
-        // Arrange
-        let reg = ComponentRegistry::new();
-        // Act / Assert
-        assert_eq!(reg.running_count(), 0);
-    }
-
-    #[test]
-    fn test_multiple_entries() {
-        // Arrange
-        let mut reg = ComponentRegistry::new();
-        let e1 = ComponentEntry::new("entry-1", "Entry One").unwrap();
-        let e2 = ComponentEntry::new("entry-2", "Entry Two").unwrap();
-        let e3 = ComponentEntry::new("entry-3", "Entry Three").unwrap();
-        // Act
-        reg.register(e1).unwrap();
-        reg.register(e2).unwrap();
-        reg.register(e3).unwrap();
-        // Assert
-        assert!(reg.get("entry-1").is_ok());
-        assert!(reg.get("entry-2").is_ok());
-        assert!(reg.get("entry-3").is_ok());
-    }
-
-    #[test]
-    fn test_entry_status_values() {
-        // Arrange / Assert
-        assert_eq!(EntryStatus::Ready, EntryStatus::Ready);
-        assert_eq!(EntryStatus::Running, EntryStatus::Running);
-        assert_eq!(EntryStatus::Stopped, EntryStatus::Stopped);
+        assert!(matches!(bad, Err(DesignError::InvalidDimensions { .. })));
+        assert_eq!(missing, Err(DesignError::LayerNotFound("nope".into())));
     }
 }
