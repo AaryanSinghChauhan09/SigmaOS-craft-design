@@ -1,6 +1,6 @@
 ---
 name: sigmaos-craft-design-maintenance
-description: Maintain SigmaOS-craft-design (system): Craft UI/UX design studio for SigmaOS
+description: "Maintain SigmaOS-craft-design (system): Craft UI/UX design studio for SigmaOS"
 ---
 
 # SigmaOS-craft-design Maintenance & Parity Skill
